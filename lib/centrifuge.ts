@@ -22,20 +22,23 @@ const flowsByDay = (flows: Flow[]): Point[] => { const m = new Map<string, { dep
 /** The overview: latest pools and tokens, ninety days of our TVL and of flows, DefiLlama beside it. */
 export const loadCf = cache(async (): Promise<CfOverview> => {
   if (!hasKey()) return sampleCf();
-  const since = isoDaysAgo(config.trend.days + 2), fsince = isoDaysAgo(config.flowDays);
-  const [ps, ts, ph, fl] = await Promise.all([
+  const [ps, ts] = await Promise.all([
     query(R.pools.product, R.pools.name, { limit: 500 }),
     query(R.tokens.product, R.tokens.name, { limit: 1000 }),
-    query(R.protocol.product, R.protocol.name, { since, limit: 500 }),
-    query(R.flows.product, R.flows.name, { since: fsince, limit: 5000 }),
+  ]);
+  // Every window counts back from the last day the platform holds, not from today, so the totals stay
+  // whole when a build is late.
+  const asOf = dayOf(ps.day ?? ts.day ?? new Date().toISOString()), end = new Date(asOf + 'T00:00:00Z');
+  const [ph, fl] = await Promise.all([
+    query(R.protocol.product, R.protocol.name, { since: isoDaysAgo(config.trend.days + 2, end), limit: 500 }),
+    query(R.flows.product, R.flows.name, { since: isoDaysAgo(config.flowDays, end), limit: 5000 }),
   ]);
   const pools = ps.rows.map(toPool).sort((a, b) => b.tvl - a.tvl);
   const names = new Map(pools.map((p) => [p.id, p.name]));
   const tokens = ts.rows.map((r) => toToken(r, names)).sort((a, b) => b.tvl - a.tvl);
   const flows = fl.rows.map(toFlow).sort((a, b) => b.day.localeCompare(a.day));
-  const asOf = dayOf(ps.day ?? ts.day ?? new Date().toISOString());
   const history: Point[] = ph.rows.map((r) => ({ day: dayOf(r.day), tvl: num(r.own_tvl_usd), defillama: num(r.defillama_tvl_usd) })).filter((r) => r.day).sort(byDayAsc);
-  const latest = history[history.length - 1]; const weekAgo = history.find((p) => p.day === isoDaysAgo(7, new Date(asOf + 'T00:00:00Z')));
+  const latest = history[history.length - 1]; const weekAgo = history.find((p) => p.day === isoDaysAgo(7, end));
   const tvl = sum(pools, (p) => p.tvl) || (latest ? num(latest.tvl) : 0);
   const byPool: Share[] = pools.map((p) => ({ name: p.name, value: p.tvl })).filter((s) => s.value > 0);
   const reconciliation: CfOverview['reconciliation'] = latest && num(latest.defillama) ? { ours: num(latest.tvl), theirs: num(latest.defillama), theirsSource: `DefiLlama (${latest.day})`, note: 'DefiLlama\'s Centrifuge adapter reports a sliver of the pools, so its figure is orders of magnitude below ours. It is shown because the platform stores it, and flagged as not comparable until the adapter covers the pools.' } : null;
